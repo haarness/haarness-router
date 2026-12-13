@@ -277,8 +277,14 @@ pub(crate) fn compatible_reasoning_efforts(
         }
         ProviderKind::Groq if model.starts_with("openai/gpt-oss") => &["low", "medium", "high"],
         ProviderKind::Groq if model.starts_with("qwen/qwen3") => &["none", "low", "medium", "high"],
-        // GLM-5.3 and its Flash models always think; GLM-5.2 takes every level.
-        ProviderKind::Zai if model.starts_with("glm-5.3") => &["low", "high", "max"],
+        // GLM-5.3 and later always think and refuse any other level, and
+        // `thinking` disabled, with a 400 (probed 2026-12-13 for 5.4 and
+        // 5.3-FlashX-Legal); GLM-5.2 takes every level.
+        ProviderKind::Zai
+            if crate::models::glm_version(model).is_some_and(|version| version >= (5, 3)) =>
+        {
+            &["low", "high", "max"]
+        }
         ProviderKind::Zai if model.starts_with("glm-5.2") => {
             &["none", "minimal", "low", "medium", "high", "xhigh", "max"]
         }
@@ -473,6 +479,15 @@ mod tests {
         let mut glm = request("glm-5.3-flash", "medium");
         super::prepare_for_kind(ProviderKind::Zai, "glm-5.3-flash", &mut glm);
         assert_eq!(glm.reasoning_effort.as_deref(), Some("high"));
+        // GLM-5.4 too: `none` was switched to `thinking` disabled, which Z.ai
+        // refuses for a model that always thinks.
+        for (effort, level) in [("none", "low"), ("medium", "high"), ("max", "max")] {
+            let mut glm = request("glm-5.4", effort);
+            super::prepare_for_kind(ProviderKind::Zai, "glm-5.4", &mut glm);
+            let sent = serde_json::to_value(&glm).unwrap();
+            assert_eq!(sent["reasoning_effort"], level, "{effort}");
+            assert!(sent.get("thinking").is_none(), "{effort}");
+        }
         let mut glm = request("glm-5.2", "none");
         super::prepare_for_kind(ProviderKind::Zai, "glm-5.2", &mut glm);
         assert_eq!(glm.reasoning_effort.as_deref(), Some("none"));

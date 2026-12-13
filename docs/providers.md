@@ -53,11 +53,11 @@ is sent as `low`), and Qwen also takes `none`.
 ### Z.ai
 
 `zai` calls Z.ai's GLM models. Its catalog names models only, so each listed model says what the router knows:
-every GLM model calls tools and thinks, and only the Flash models (`glm-5.3-flash`, `glm-5.3-flashx`) read
-images; another model sent an image is refused in plain words. GLM answers with `reasoning_content`, and
+every GLM model calls tools and thinks, and only GLM-5.4 and the Flash models (`glm-5.3-flash`, `glm-5.3-flashx`,
+`glm-5.3-flashx-legal`) read images; another model sent an image is refused in plain words. GLM answers with `reasoning_content`, and
 continues its thinking across tool calls from the same field, so a replayed `reasoning` is sent as
-`reasoning_content`. GLM-5.3 and its Flash models always think and take `reasoning_effort` `low`, `high` and
-`max` (`none` is sent as `low`, `medium` as `high`); GLM-5.2 takes every level. Earlier GLM models ignore
+`reasoning_content`. GLM-5.3 and later (GLM-5.4, the 5.3 Flash models) always think and take `reasoning_effort`
+`low`, `high` and `max` (`none` is sent as `low`, `medium` as `high`); GLM-5.2 takes every level. Earlier GLM models ignore
 `reasoning_effort` and are switched with `thinking.type`: `none` turns thinking off and any other level on.
 
 ### Vertex AI

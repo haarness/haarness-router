@@ -465,10 +465,14 @@ fn model_entry(config: &ProviderConfig, entry: &Value) -> Option<ModelObject> {
         known_efforts(config, id, &mut metadata);
     } else if config.kind == ProviderKind::Zai {
         // Z.ai's catalog names its models and nothing more. Every GLM chat
-        // model calls tools and thinks; only the Flash models read images.
+        // model calls tools and thinks; GLM-5.4 and the Flash models read
+        // images (docs.z.ai, checked 2026-12-13), and a later version is
+        // taken to read them too.
         metadata.insert("supports_tools".into(), json!(true));
         metadata.insert("supports_reasoning".into(), json!(true));
-        metadata.insert("supports_vision".into(), json!(id.contains("-flash")));
+        let reads_images =
+            id.contains("-flash") || glm_version(id).is_some_and(|version| version >= (5, 4));
+        metadata.insert("supports_vision".into(), json!(reads_images));
         known_efforts(config, id, &mut metadata);
     } else if config.kind == ProviderKind::Groq {
         // Groq lists speech (`orpheus`), transcription (`whisper`) and
@@ -620,6 +624,22 @@ pub(crate) fn gpt_version(family: &str) -> Option<(u32, Option<u32>)> {
         }
         digits.parse().ok()
     });
+    Some((major, minor))
+}
+
+/// A GLM id's version: `(5, 4)` for `glm-5.4`, `(5, 3)` for
+/// `glm-5.3-flashx-legal`, `(5, 0)` for `glm-5-turbo`.
+pub(crate) fn glm_version(id: &str) -> Option<(u32, u32)> {
+    let rest = id.strip_prefix("glm-")?;
+    let number = |text: &str| -> Option<(u32, usize)> {
+        let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+        Some((text[..digits].parse().ok()?, digits))
+    };
+    let (major, digits) = number(rest)?;
+    let minor = rest[digits..]
+        .strip_prefix('.')
+        .and_then(number)
+        .map_or(0, |(minor, _)| minor);
     Some((major, minor))
 }
 
@@ -802,6 +822,11 @@ mod tests {
             ("gpt-6.2-sol", vec!["low", "medium", "high", "xhigh", "max"]),
             (
                 "gpt-6.2-astra",
+                vec!["low", "medium", "high", "xhigh", "max"],
+            ),
+            // Probed 2026-12-13: GPT-6.3 Astra takes the same levels.
+            (
+                "gpt-6.3-astra",
                 vec!["low", "medium", "high", "xhigh", "max"],
             ),
             (
@@ -1185,6 +1210,17 @@ mod tests {
             glm("glm-5.3-flashx").metadata["supports_vision"],
             json!(true)
         );
+        // GLM-5.4 and 5.3-FlashX-Legal always think, and both read images.
+        for id in ["glm-5.4", "glm-5.3-flashx-legal"] {
+            assert_eq!(
+                glm(id).metadata["reasoning_efforts"],
+                json!(["low", "high", "max"]),
+                "{id}"
+            );
+            assert_eq!(glm(id).metadata["supports_vision"], json!(true), "{id}");
+        }
+        assert_eq!(glm_version("glm-5-turbo"), Some((5, 0)));
+        assert_eq!(glm_version("chatglm"), None);
         assert_eq!(
             glm("glm-4.7").metadata["reasoning_efforts"],
             json!(["none", "high"])
