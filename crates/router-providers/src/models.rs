@@ -13,8 +13,10 @@ mod discovery_tests;
 /// Kinds of model Gemini lists that cannot answer a chat, matched as whole
 /// segments of the id. Image models also go by the brand `nano-banana`, and
 /// video models by `omni`, which Gemini lists as thinking models that take
-/// `generateContent`.
-const GEMINI_NON_CHAT: [&str; 13] = [
+/// `generateContent`. The Antigravity agents refuse function calling and Deep
+/// Research takes only the Interactions API, though both list
+/// `generateContent` (probed 2026-12-13).
+const GEMINI_NON_CHAT: [&str; 15] = [
     "image",
     "nano-banana",
     "imagen",
@@ -28,6 +30,8 @@ const GEMINI_NON_CHAT: [&str; 13] = [
     "live",
     "robotics",
     "computer-use",
+    "antigravity",
+    "deep-research",
 ];
 
 /// Account catalogs are data, not a whitelist for routing. Keep pagination,
@@ -1065,6 +1069,16 @@ mod tests {
             "gemini-3.8-flash-tts",
             "gemini-3.8-flash-lite-tts",
             "lyria-3.5",
+        ] {
+            assert!(entry(id, Some(true)).is_none(), "{id}");
+        }
+        // Agents listed with `generateContent` on 2026-12-13 that refuse tools
+        // or take only the Interactions API.
+        for id in [
+            "antigravity-preview-latest",
+            "antigravity-preview-09-2026",
+            "deep-research-preview-04-2026",
+            "deep-research-max-preview-04-2026",
         ] {
             assert!(entry(id, Some(true)).is_none(), "{id}");
         }
