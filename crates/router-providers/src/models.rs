@@ -748,9 +748,15 @@ const GEMINI_XHIGH_FAMILIES: [&str; 2] = ["gemini-4-neon", "gemini-4-hydrogen"];
 
 /// Model-family fallback only; provider-advertised capabilities take precedence.
 pub(crate) fn gemini_reasoning_efforts(id: &str) -> Vec<&'static str> {
-    // Probed 2026-11-19: no Gemini 4 model takes `minimal`. The API also
-    // takes an undocumented `max` without complaint; it is not offered, and
-    // a request for it goes as the strongest level the model lists.
+    // Probed 2026-12-21: Gemini Helium (`gemini-helium`, released
+    // 2026-12-18, and `gemini-4-helium`, which answers as the same model)
+    // takes every level from `minimal` to `xhigh`.
+    if id.starts_with("gemini-helium") || id.starts_with("gemini-4-helium") {
+        return vec!["minimal", "low", "medium", "high", "xhigh"];
+    }
+    // Probed 2026-11-19: no other Gemini 4 model takes `minimal`. The API
+    // also takes an undocumented `max` without complaint; it is not offered,
+    // and a request for it goes as the strongest level the model lists.
     if GEMINI_XHIGH_FAMILIES
         .iter()
         .any(|family| id.starts_with(family))
@@ -1152,6 +1158,12 @@ mod tests {
                 json!(["low", "medium", "high", "xhigh"]),
             ),
             ("gemini-4-carbon", 32_768, json!(["low", "medium", "high"])),
+            // As the Gemini API listed Helium on 2026-12-21.
+            (
+                "gemini-helium",
+                65_536,
+                json!(["minimal", "low", "medium", "high", "xhigh"]),
+            ),
         ] {
             let model = model_entry(&config, &json!({"name":format!("models/{id}"),"inputTokenLimit":1_048_576,"outputTokenLimit":output,"thinking":true,"supportedGenerationMethods":["generateContent","countTokens","createCachedContent","batchGenerateContent"]})).unwrap();
             assert_eq!(model.metadata["reasoning_efforts"], efforts, "{id}");

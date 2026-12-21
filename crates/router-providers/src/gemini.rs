@@ -959,6 +959,10 @@ mod tests {
             ("gemini-4-carbon", "xhigh", "high"),
             ("gemini-4-carbon", "max", "high"),
             ("gemini-4-carbon", "none", "low"),
+            // Helium thinks at every level from `minimal` to `xhigh`.
+            ("gemini-helium", "none", "minimal"),
+            ("gemini-helium", "max", "xhigh"),
+            ("gemini-4-helium", "minimal", "minimal"),
             ("gemini-3.8-flash", "minimal", "low"),
             ("gemini-3-pro-preview", "medium", "high"),
             // A generation the table has never seen gets the newest levels.
