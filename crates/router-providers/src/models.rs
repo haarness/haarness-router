@@ -729,7 +729,7 @@ fn openai_reasoning_efforts(id: &str) -> Vec<&'static str> {
 
 /// The generation a Gemini model id names: 3 for `gemini-3.8-flash`, 4 for
 /// `gemini-4-argon`, nothing for an alias such as `gemini-flash-latest`.
-fn gemini_generation(id: &str) -> Option<u32> {
+pub(crate) fn gemini_generation(id: &str) -> Option<u32> {
     let name = id.rsplit('/').next()?.strip_prefix("gemini-")?;
     let digits = name
         .find(|c: char| !c.is_ascii_digit())
