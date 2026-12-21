@@ -331,8 +331,8 @@ impl ProviderAdapter for GeminiAdapter {
 /// from 2027-01-12, "cache writes on all Gemini 4 models cost 1.25x your
 /// service tier's base input rate" (its pricing page, 2026-12-21), while a
 /// response's usage names only the tokens read from the cache. Helium
-/// (`gemini-helium`) is taken as one of them: Google lists it beside them for
-/// caching, and `gemini-4-helium` answers as it.
+/// (`gemini-helium`) is one of them: Google's own model list names
+/// `gemini-4-helium` "Gemini 4 Helium", and `gemini-helium` answers as it.
 fn writes_cache_uncounted(model: &str) -> bool {
     const GEMINI_4_ELEMENTS: [&str; 5] = ["hydrogen", "helium", "carbon", "neon", "argon"];
     let name = model.rsplit('/').next().unwrap_or(model);
@@ -341,12 +341,17 @@ fn writes_cache_uncounted(model: &str) -> bool {
         || crate::models::gemini_generation(model).is_some_and(|generation| generation >= 4)
 }
 
+/// The fewest prompt tokens a Gemini 4 request is cached at: "Requests need
+/// at least 4,096 input tokens on Gemini 4 and Gemini 3 models" (Google's
+/// caching page, 2026-12-21). A shorter one writes nothing.
+const GEMINI_4_MIN_CACHED_PROMPT: u64 = 4_096;
+
 /// A Gemini usage report in Chat Completions' terms. Where writes go
 /// uncounted (see [`writes_cache_uncounted`]), every prompt token not read
-/// from the cache is reported as written (`cache_creation_input_tokens`):
-/// Google writes no more than those, so a request is never billed below
-/// what Google charges for it. Until writes cost more, the price table's
-/// write rate is the input rate.
+/// from the cache of a prompt long enough to be cached is reported as
+/// written (`cache_creation_input_tokens`): Google writes no more than
+/// those, so a request is never billed below what Google charges for it.
+/// Until writes cost more, the price table's write rate is the input rate.
 fn gemini_usage(usage: &Value, writes_uncounted: bool) -> Usage {
     let input = usage["promptTokenCount"].as_u64().unwrap_or(0);
     let thoughts = usage["thoughtsTokenCount"].as_u64().unwrap_or(0);
@@ -362,7 +367,12 @@ fn gemini_usage(usage: &Value, writes_uncounted: bool) -> Usage {
         .min(input);
     let mut details = json!({"cached_tokens": cached});
     if writes_uncounted {
-        details["cache_creation_input_tokens"] = json!(input - cached);
+        let written = if input >= GEMINI_4_MIN_CACHED_PROMPT {
+            input - cached
+        } else {
+            0
+        };
+        details["cache_creation_input_tokens"] = json!(written);
     }
     Usage {
         prompt_tokens: input,
@@ -893,6 +903,18 @@ mod tests {
         assert_eq!(usage.prompt_tokens, 100_000);
         let older = super::gemini_usage(&report, false);
         assert!(older.prompt_tokens_details.unwrap()["cache_creation_input_tokens"].is_null());
+        // A prompt shorter than Google caches writes nothing.
+        let written = |prompt: u64| {
+            super::gemini_usage(
+                &json!({"promptTokenCount": prompt, "candidatesTokenCount": 1}),
+                true,
+            )
+            .prompt_tokens_details
+            .unwrap()["cache_creation_input_tokens"]
+                .clone()
+        };
+        assert_eq!(written(4_095), 0);
+        assert_eq!(written(4_096), 4_096);
     }
 
     #[test]
