@@ -172,7 +172,9 @@ in top-level `instructions`, which GPT-6.2 reads after `input` and does not cach
 The adapter distinguishes manual extended-thinking models from adaptive ones. Claude Haiku and Sonnet 4.5
 and earlier use `thinking.type = "enabled"` with a token budget; Claude 4.6 and later default to adaptive
 thinking with native effort; Claude Opus 4.5 keeps manual thinking and can also carry native effort. Unknown
-future Claude models default to adaptive.
+future Claude models default to adaptive. Fable, and Opus and Sonnet from 5.5, cannot turn thinking off:
+`none` (or `reasoning.enabled` false) sends them the lowest effort, `low`; the others get `thinking.type`
+`disabled`.
 
 For manual models, an effort maps to a budget: `minimal` and `low` 1,024, `medium` 4,096, `high` 8,192,
 `xhigh` 16,384 and `max` 32,768 tokens. An explicit `reasoning.max_tokens` wins. A budget below Anthropic's

@@ -461,6 +461,24 @@ fn prefix_bound_thinking(model: &str) -> bool {
     })
 }
 
+/// Whether the request asks for no thinking.
+fn thinking_off(request: &ChatCompletionRequest) -> bool {
+    request.reasoning.as_ref().and_then(|value| value.enabled) == Some(false)
+        || reasoning_effort(request) == Some("none")
+}
+
+/// Models that answer 400 to `thinking: disabled` (asked on 2026-12-22):
+/// Fable and Mythos, and Opus and Sonnet from 5.5; every Haiku so far turns it
+/// off. A new family follows the newest flagships. A request without thinking
+/// gets the least they do, as with Gemini's models that always think.
+fn always_thinks(model: &str) -> bool {
+    claude_model(model).is_some_and(|(family, version)| match family.as_str() {
+        "haiku" => false,
+        "fable" | "mythos" => version >= (5, 0),
+        _ => version >= (5, 5),
+    })
+}
+
 /// Adaptive thinking that shows its summary and, on a model that binds its
 /// thinking to the conversation, retires blocks whose conversation changed
 /// (a cut tool result, a rebuilt turn) instead of failing it with a 400.
@@ -555,9 +573,7 @@ fn manual_effort_budget(effort: &str) -> Result<u64, RouterError> {
 
 fn default_anthropic_max_tokens(model: &str, request: &ChatCompletionRequest) -> u64 {
     let reasoning = request.reasoning.as_ref();
-    if reasoning.and_then(|value| value.enabled) == Some(false)
-        || reasoning_effort(request) == Some("none")
-    {
+    if thinking_off(request) && !always_thinks(model) {
         return 1_024;
     }
     if let Some(budget) = reasoning.and_then(|value| value.max_tokens) {
@@ -595,7 +611,7 @@ fn apply_anthropic_reasoning(
     }
     let reasoning = request.reasoning.as_ref();
     let effort = reasoning_effort(request);
-    if reasoning.and_then(|value| value.enabled) == Some(false) || effort == Some("none") {
+    if thinking_off(request) {
         if reasoning.and_then(|value| value.enabled) == Some(false)
             && effort.is_some_and(|value| value != "none")
         {
@@ -604,7 +620,12 @@ fn apply_anthropic_reasoning(
                 "reasoning",
             ));
         }
-        body["thinking"] = json!({"type": "disabled"});
+        if always_thinks(model) {
+            body["thinking"] = adaptive_thinking(model);
+            body["output_config"] = json!({"effort": "low"});
+        } else {
+            body["thinking"] = json!({"type": "disabled"});
+        }
         return Ok(());
     }
     if accepts_sampling(model)
@@ -1459,6 +1480,8 @@ mod tests {
             ("claude-opus-5-5", true, true),
             ("claude-sonnet-5-5", true, true),
             ("claude-haiku-5-5", true, false),
+            ("claude-opus-5-6", true, true),
+            ("claude-sonnet-5-6", true, true),
             ("claude-opus-5-5-20261001", true, true),
             ("claude-sonnet-5", false, false),
             ("claude-opus-5", false, false),
@@ -1538,6 +1561,47 @@ mod tests {
         }
     }
 
+    /// `reasoning_effort: "none"` answered 400 on the models that always think.
+    #[test]
+    fn no_thinking_is_the_least_a_model_that_always_thinks_can_do() {
+        for off in [
+            json!({"reasoning_effort": "none"}),
+            json!({"reasoning": {"enabled": false}}),
+            json!({"reasoning": {"effort": "none"}}),
+        ] {
+            let mut request =
+                json!({"model": "claude", "messages": [{"role":"user","content":"hi"}]});
+            request
+                .as_object_mut()
+                .unwrap()
+                .extend(off.as_object().unwrap().clone());
+            let request: ChatCompletionRequest = serde_json::from_value(request).unwrap();
+            for model in [
+                "claude-opus-5-6",
+                "claude-sonnet-5-6",
+                "claude-opus-5-5",
+                "claude-sonnet-5-5",
+                "claude-fable-5-2",
+                "claude-fable-5",
+            ] {
+                let body = anthropic_request(model, &request).unwrap();
+                assert_eq!(body["thinking"]["type"], "adaptive", "{model}: {off}");
+                assert_eq!(body["output_config"]["effort"], "low", "{model}: {off}");
+                // Room to think a little and still answer.
+                assert_eq!(body["max_tokens"], 8_192, "{model}: {off}");
+            }
+            for model in ["claude-haiku-5-5", "claude-opus-5", "claude-sonnet-4-6"] {
+                let body = anthropic_request(model, &request).unwrap();
+                assert_eq!(
+                    body["thinking"],
+                    json!({"type":"disabled"}),
+                    "{model}: {off}"
+                );
+                assert!(body.get("output_config").is_none(), "{model}: {off}");
+            }
+        }
+    }
+
     #[test]
     fn leaves_out_sampling_that_new_claude_models_reject() {
         let request: ChatCompletionRequest = serde_json::from_value(json!({
@@ -1548,6 +1612,8 @@ mod tests {
         for model in [
             "claude-haiku-5-5",
             "claude-sonnet-5-5",
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
             "claude-opus-5",
             "claude-opus-4-7",
         ] {
