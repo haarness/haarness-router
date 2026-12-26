@@ -133,7 +133,7 @@ Capability fields are:
 | --- | --- | --- |
 | OpenAI | `openai` | text, streaming, images, input audio, PDF text extraction, function, custom and parallel tools, structured outputs, reasoning, opaque reasoning, logprobs, seed, multiple choices, audio output |
 | Anthropic | `anthropic` | text, streaming, images, PDF, PDF text extraction, function and parallel tools, structured outputs, reasoning, opaque reasoning |
-| Gemini | `gemini` | text, streaming, images, input audio, PDF, PDF text extraction, video, function and parallel tools, structured outputs, reasoning, opaque reasoning |
+| Gemini | `gemini` | text, streaming, images, input audio, PDF, PDF text extraction, video, function and parallel tools, structured outputs, reasoning, opaque reasoning, seed |
 | Mistral | `mistral` | text, streaming, images, PDF text extraction, function and parallel tools, structured outputs, reasoning |
 | Groq, Z.ai | `groq`, `zai` | text, streaming, images, PDF text extraction, function and parallel tools, reasoning |
 | Conservative | every other kind | text, streaming, function tools, PDF text extraction |
@@ -220,6 +220,10 @@ goes to Neon as `xhigh` and to Argon as `high`, and `none` to any Gemini 4 model
 levels come from the catalog when it was read, else from the table above, and a thinking model of a newer
 generation gets the newest levels. A model neither knows gets the level as asked. See
 Google's [thinking guide](https://ai.google.dev/gemini-api/docs/generate-content/thinking).
+
+Gemini 3 and later refuse a tool call replayed without the thought signature it came with. A call from another
+model, or from a client that dropped the signature, is sent with Google's own stand-in for one, so a conversation
+can move to Gemini. `seed` is sent as the 32-bit integer Gemini takes: a larger one keeps its lowest 32 bits.
 
 Gemini usage counts candidate and thought tokens as completion tokens, with reasoning as a subset and cached
 input kept separately. Tool schemas are sent as `parametersJsonSchema`, so nullable fields and constraints

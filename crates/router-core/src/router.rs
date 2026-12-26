@@ -177,6 +177,9 @@ pub struct Router {
     provider_keys: HashMap<String, Arc<SecretString>>,
     breakers: DashMap<String, Arc<CircuitBreaker>>,
     upstream_failures: Arc<UpstreamFailureCounters>,
+    /// When each provider last refused the router's own key for want of
+    /// credit; a later answer on that key removes it.
+    out_of_credit: DashMap<String, std::time::Instant>,
     model_catalog: Mutex<HashMap<String, Vec<ModelObject>>>,
     model_refresh: tokio::sync::Mutex<Option<std::time::Instant>>,
 }
@@ -234,6 +237,7 @@ impl Router {
             model_catalog: Mutex::new(HashMap::new()),
             model_refresh: tokio::sync::Mutex::new(None),
             upstream_failures: Arc::new(UpstreamFailureCounters::new(&config)),
+            out_of_credit: DashMap::new(),
             config: Arc::new(config),
             adapters,
             provider_keys: provider_keys
@@ -459,6 +463,19 @@ impl Router {
         states
     }
 
+    /// Whether the router's own account with `provider` was out of credit when
+    /// it was last asked, so a model of another provider is the one to
+    /// suggest. Requests are still sent: the account may be topped up at any
+    /// time, and the answer to one says so. What is known this way is
+    /// forgotten after [`OUT_OF_CREDIT_FOR`], since nobody may ask a provider
+    /// that is not suggested.
+    #[must_use]
+    pub fn out_of_credit(&self, provider: &str) -> bool {
+        self.out_of_credit
+            .get(provider)
+            .is_some_and(|since| since.elapsed() < OUT_OF_CREDIT_FOR)
+    }
+
     /// Upstream failures by route and class, for every configured route.
     #[must_use]
     pub fn upstream_failures(&self) -> Vec<(RouteLabels, UpstreamFailure, u64)> {
@@ -623,6 +640,8 @@ impl Router {
                     // Every request fails this way, and quickly, until the
                     // account is topped up: an open circuit would only hide why.
                     runtime.breaker.cancel(circuit_permit);
+                    self.out_of_credit
+                        .insert(runtime.provider.clone(), std::time::Instant::now());
                     last_retryable = Some(error);
                     continue;
                 }
@@ -673,6 +692,8 @@ impl Router {
                 Ok(Some(Ok(event))) => event,
                 Ok(Some(Err(error))) if own_key && error.is_out_of_credit() => {
                     runtime.breaker.cancel(circuit_permit);
+                    self.out_of_credit
+                        .insert(runtime.provider.clone(), std::time::Instant::now());
                     last_retryable = Some(with_request_id(error));
                     continue;
                 }
@@ -708,6 +729,9 @@ impl Router {
                 }
             };
             runtime.breaker.success(circuit_permit);
+            if own_key {
+                self.out_of_credit.remove(&runtime.provider);
+            }
             let breaker = Arc::clone(&runtime.breaker);
             let failures = Arc::clone(&self.upstream_failures);
             let stream_labels = labels.clone();
@@ -784,9 +808,10 @@ impl Router {
     }
 }
 
-/// The class of a failure after the provider accepted the request. Transport
-/// errors and idle deadlines classify themselves; anything else (a broken,
-/// malformed, or error-reporting stream) is `Other`.
+/// How long a refusal for want of credit counts against a provider that
+/// nobody asked since ([`Router::out_of_credit`]).
+pub const OUT_OF_CREDIT_FOR: Duration = Duration::from_secs(15 * 60);
+
 /// What the router's users read when the provider account behind the
 /// router's own key has no credit left: they can't top it up themselves.
 pub const OWN_ACCOUNT_OUT_OF_CREDIT: &str = "This router's account with the provider has run out of credit, so this model can't answer until the account is topped up. Choose a model from another provider meanwhile.";
@@ -826,6 +851,9 @@ fn resting(breaker: &CircuitBreaker) -> RouterError {
     error
 }
 
+/// The class of a failure after the provider accepted the request. Transport
+/// errors and idle deadlines classify themselves; anything else (a broken,
+/// malformed, or error-reporting stream) is `Other`.
 fn stream_failure(error: &RouterError) -> UpstreamFailure {
     error.upstream_failure.unwrap_or(UpstreamFailure::Other)
 }
@@ -1692,6 +1720,15 @@ mod tests {
             "{:?}",
             router.circuit_states()
         );
+        // What can be suggested instead is a model of another provider, until
+        // this one answers again.
+        assert!(router.out_of_credit("first") && !router.out_of_credit("second"));
+        let _ = router
+            .route(request("first/fine"), None, CancellationToken::new())
+            .await
+            .ok()
+            .unwrap();
+        assert!(!router.out_of_credit("first"));
         let answered = router
             .route(request("steady"), None, CancellationToken::new())
             .await
@@ -1715,6 +1752,18 @@ mod tests {
             error.body.message,
             "The provider account behind this key has run out of credit."
         );
+        // A caller's own account says nothing of the router's.
+        assert!(!router.out_of_credit("second"));
+        router
+            .route(
+                request("second/broke"),
+                Some(SecretString::from("customer-key")),
+                CancellationToken::new(),
+            )
+            .await
+            .err()
+            .unwrap();
+        assert!(!router.out_of_credit("second"));
     }
 
     /// An open circuit says what happened and when to try again, and sends

@@ -167,7 +167,7 @@ pub fn upstream_failure(
 /// What a key's owner reads when the provider account behind the key has no
 /// credit left. A router refused on its own key says so in its own words
 /// (`Router` rewrites this).
-pub const OUT_OF_CREDIT: &str = "The provider account behind this key has run out of credit, so the provider refused the request. Add credit with the provider, or use another key or provider.";
+pub const OUT_OF_CREDIT: &str = "The provider account behind this key has run out of credit or reached its spending limit, so the provider refused the request. Add credit or raise the limit with the provider, or use another key or provider.";
 
 fn out_of_credit_error() -> RouterError {
     RouterError::new(
@@ -179,9 +179,11 @@ fn out_of_credit_error() -> RouterError {
 }
 
 /// Whether a provider refused because the account behind the key has no
-/// credit, or too little for the request. Providers say it with different
-/// statuses: Anthropic 400, `OpenAI` 429 (`insufficient_quota`), `xAI` 403,
-/// `OpenRouter` and `DeepSeek` 402. Waiting never clears it.
+/// credit, too little for the request, or has spent all its owner lets it.
+/// Providers say it with different statuses: Anthropic 400, `OpenAI` 429
+/// (`insufficient_quota`), `xAI` 403, `OpenRouter` and `DeepSeek` 402, Google
+/// 403 for a project's spend cap and 429 for a billing account's cap or used
+/// up prepaid credits. Waiting a moment never clears it.
 fn out_of_credit(status: http::StatusCode, body: &str) -> bool {
     if status == http::StatusCode::PAYMENT_REQUIRED {
         return true;
@@ -197,6 +199,9 @@ fn out_of_credit(status: http::StatusCode, body: &str) -> bool {
         "insufficient credits",
         "used all available credits",
         "requires more credits",
+        "spend cap",
+        "spending cap",
+        "credits are depleted",
     ]
     .iter()
     .any(|words| lower.contains(words))
@@ -776,6 +781,18 @@ mod tests {
                 403,
                 r#"{"code":"The caller does not have permission to execute the specified operation","error":"Your team has either used all available credits or reached its monthly spending limit."}"#,
             ),
+            (
+                403,
+                r#"{"error":{"code":403,"message":"Spend cap breached for project: projects/123456789012 for service: generativelanguage.googleapis.com","status":"PERMISSION_DENIED"}}"#,
+            ),
+            (
+                429,
+                r#"{"error":{"code":429,"message":"Your billing account has exceeded its monthly spending cap. Please go to AI Studio to manage your spend cap.","status":"RESOURCE_EXHAUSTED"}}"#,
+            ),
+            (
+                429,
+                r#"{"error":{"code":429,"message":"Your prepayment credits are depleted. Please go to AI Studio to manage your project and billing.","status":"RESOURCE_EXHAUSTED"}}"#,
+            ),
         ];
         for (status, body) in refusals {
             assert!(
@@ -783,8 +800,13 @@ mod tests {
                 "{status} {body}"
             );
         }
-        // A rate limit, a per-minute quota and a plain bad request are not.
+        // A rate limit, a per-minute quota, a project without access and a
+        // plain bad request are not.
         for (status, body) in [
+            (
+                403,
+                r#"{"error":{"code":403,"message":"Your project has been denied access. Please contact support.","status":"PERMISSION_DENIED"}}"#,
+            ),
             (
                 429,
                 r#"{"error":{"message":"Rate limit reached for requests","type":"requests","code":"rate_limit_exceeded"}}"#,

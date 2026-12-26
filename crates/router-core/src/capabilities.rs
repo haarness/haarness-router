@@ -93,6 +93,7 @@ impl Capabilities {
                 reasoning: true,
                 opaque_reasoning: true,
                 pdf_text_extraction: true,
+                seed: true,
                 ..Self::default()
             },
             // DeepSeek V4 thinks at chosen levels (`reasoning_effort`) and its

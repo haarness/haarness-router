@@ -167,8 +167,19 @@ pub(crate) async fn discover_remembering(
     None
 }
 
+/// The JSON a provider answers, or nothing. A refusal is logged with the
+/// provider's own words, scrubbed: "its models could not be read" alone does
+/// not tell an operator that a key was withdrawn or a spend cap reached.
 async fn read_json(request: reqwest::RequestBuilder) -> Option<Value> {
-    let response = request.send().await.ok()?.error_for_status().ok()?;
+    let mut response = request.send().await.ok()?;
+    if !response.status().is_success() {
+        let status = response.status().as_u16();
+        let host = response.url().host_str().unwrap_or_default().to_owned();
+        let body = crate::sse::error_body(&mut response, 16 * 1024).await;
+        let detail = router_core::detail::from_error_body(&body);
+        tracing::warn!(%host, status, detail, "a provider refused to list its models");
+        return None;
+    }
     let mut stream = response.bytes_stream();
     let mut bytes = Vec::new();
     while let Some(chunk) = stream.next().await {

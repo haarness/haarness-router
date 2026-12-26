@@ -2416,7 +2416,7 @@ async fn an_account_out_of_credit_is_named_for_whoever_holds_the_key() {
         (
             json_chat_request(body),
             StatusCode::PAYMENT_REQUIRED,
-            "The provider account behind this key has run out of credit, so the provider refused the request. Add credit with the provider, or use another key or provider.",
+            "The provider account behind this key has run out of credit or reached its spending limit, so the provider refused the request. Add credit or raise the limit with the provider, or use another key or provider.",
         ),
     ] {
         let response = app.clone().oneshot(request).await.unwrap();

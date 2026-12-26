@@ -108,9 +108,9 @@ credentials. Refusals a caller can act on are said in the router's words: a refu
 Vertex AI endpoint that takes only keys bound to a service account, a rate limit (429, with the provider's
 `Retry-After` passed on as the response's own), and a request larger than the plan's tokens a minute, which
 becomes `413 upstream_413` with the request's size and the limit, since waiting never clears it. A provider
-account with no credit left (or too little for the request: Anthropic's "credit balance is too low", OpenAI's
-`insufficient_quota`, a 402 from OpenRouter or DeepSeek, xAI's spent credits) gets the code
-`provider_out_of_credit`. With the caller's own key (`X-Upstream-API-Key`) it is a `402` that says to add credit
+account with no credit left (or too little for the request, or at the limit its owner set: Anthropic's "credit
+balance is too low", OpenAI's `insufficient_quota`, a 402 from OpenRouter or DeepSeek, xAI's spent credits,
+Google's spend cap) gets the code `provider_out_of_credit`. With the caller's own key (`X-Upstream-API-Key`) it is a `402` that says to add credit
 or use another key; with the router's own key it is a `503` that says the router's account has to be topped up
 and to choose a model from another provider meanwhile. An alias moves on to its next target, and the circuit
 stays closed, so every caller keeps reading why. Errors a provider sends inside its stream keep their status:

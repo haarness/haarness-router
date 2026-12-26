@@ -483,6 +483,7 @@ fn gemini_request_with_levels(
         }
         previous_was_tool = message.role == "tool";
     }
+    sign_unsigned_calls(&mut contents, &request.model);
     let declarations = request.tools.iter().map(|tool| {
         let function = tool.function.as_ref().ok_or_else(|| RouterError::invalid("Gemini supports function tools only", "tools"))?;
         Ok(json!({"name": function.name, "description": function.description, "parametersJsonSchema": function.parameters}))
@@ -518,6 +519,13 @@ fn gemini_request_with_levels(
         request.frequency_penalty,
     );
     copy_number(&mut generation, "presencePenalty", request.presence_penalty);
+    if let Some(seed) = request.seed {
+        // Google takes 32 bits. A longer seed keeps its lowest ones, so the
+        // same seed still asks for the same answer.
+        #[allow(clippy::cast_possible_truncation)]
+        let seed = seed as i32;
+        generation["seed"] = seed.into();
+    }
     if let Some(stop) = &request.stop {
         generation["stopSequences"] = match stop {
             Value::String(value) => json!([value]),
@@ -665,6 +673,42 @@ fn audio_mime(format: &str) -> Result<&'static str, RouterError> {
             "unsupported input_audio format",
             "messages.content.input_audio.format",
         )),
+    }
+}
+
+/// What Google asks a replayed function call to carry in place of a thought
+/// signature the caller does not have.
+const SKIP_SIGNATURE_CHECK: &str = "skip_thought_signature_validator";
+
+/// Gives the first function call of each model content that has no thought
+/// signature the one Google takes in place of a missing signature. Gemini 3
+/// and later sign the first call of every step and refuse a request whose
+/// current turn holds an unsigned one ("Function call is missing a
+/// `thought_signature`"). Clients that keep only the `OpenAI` fields of a
+/// message lose signatures, and calls made by another model never had one.
+/// Signatures the caller sent are kept as they are.
+fn sign_unsigned_calls(contents: &mut [Value], model: &str) {
+    let name = model.rsplit('/').next().unwrap_or(model);
+    // A name without a version (`gemini-flash-latest`) follows the current models.
+    if !name.starts_with("gemini-")
+        || crate::models::gemini_generation(name).is_some_and(|generation| generation < 3)
+    {
+        return;
+    }
+    for content in contents
+        .iter_mut()
+        .filter(|content| content["role"] == "model")
+    {
+        let Some(parts) = content["parts"].as_array_mut() else {
+            continue;
+        };
+        if let Some(first) = parts
+            .iter_mut()
+            .find(|part| part.get("functionCall").is_some())
+            && first.get("thoughtSignature").is_none()
+        {
+            first["thoughtSignature"] = json!(SKIP_SIGNATURE_CHECK);
+        }
     }
 }
 
@@ -1144,6 +1188,74 @@ mod tests {
             body["contents"][0]["parts"][0]["thoughtSignature"],
             "opaque"
         );
+    }
+
+    /// A client that keeps only the `OpenAI` fields drops the signatures; the
+    /// request Gemini refused read "Function call is missing a
+    /// `thought_signature` in functionCall parts ... position 10".
+    #[test]
+    fn a_call_that_comes_without_its_signature_carries_googles_stand_in() {
+        let request = |model: &str, details: serde_json::Value| -> ChatCompletionRequest {
+            serde_json::from_value(serde_json::json!({
+                "model": model,
+                "messages": [
+                    {"role":"user","content":"Read both"},
+                    {"role":"assistant","reasoning_details":details,"tool_calls":[
+                        {"id":"a","type":"function","function":{"name":"read","arguments":"{}"}},
+                        {"id":"b","type":"function","function":{"name":"read","arguments":"{}"}}
+                    ]},
+                    {"role":"tool","tool_call_id":"a","content":"one"},
+                    {"role":"tool","tool_call_id":"b","content":"two"},
+                    {"role":"assistant","content":"And now this","tool_calls":[
+                        {"id":"c","type":"function","function":{"name":"read","arguments":"{}"}}
+                    ]},
+                    {"role":"tool","tool_call_id":"c","content":"three"}
+                ]
+            }))
+            .unwrap()
+        };
+        let signature = |body: &serde_json::Value, content: usize, part: usize| {
+            body["contents"][content]["parts"][part]
+                .get("thoughtSignature")
+                .and_then(|value| value.as_str().map(str::to_owned))
+        };
+        for model in ["gemini-4-carbon", "gemini-3.5-flash", "gemini-flash-latest"] {
+            let body = gemini_request(&request(model, serde_json::json!([]))).unwrap();
+            let stand_in = Some(super::SKIP_SIGNATURE_CHECK.to_owned());
+            // The first call of each step; Gemini never signs the others.
+            assert_eq!(signature(&body, 1, 0), stand_in, "{model}");
+            assert_eq!(signature(&body, 1, 1), None, "{model}");
+            assert_eq!(signature(&body, 3, 0), None, "text, not a call: {model}");
+            assert_eq!(signature(&body, 3, 1), stand_in, "{model}");
+        }
+        // The model's own signature is replayed untouched.
+        let signed = serde_json::json!([{
+            "type":"reasoning.encrypted","format":"google-gemini-v1","id":"a","index":0,"data":"opaque"
+        }]);
+        let body = gemini_request(&request("gemini-4-carbon", signed)).unwrap();
+        assert_eq!(signature(&body, 1, 0).as_deref(), Some("opaque"));
+        // Gemini 2.5 checks no signatures.
+        let body = gemini_request(&request("gemini-2.5-flash", serde_json::json!([]))).unwrap();
+        assert_eq!(signature(&body, 1, 0), None);
+    }
+
+    #[test]
+    fn a_seed_reaches_gemini_in_the_bits_it_takes() {
+        let seed = |seed: Option<i64>| {
+            let request: ChatCompletionRequest = serde_json::from_value(serde_json::json!({
+                "model":"gemini-4-carbon","seed":seed,"messages":[{"role":"user","content":"hi"}]
+            }))
+            .unwrap();
+            gemini_request(&request).unwrap()["generationConfig"]
+                .get("seed")
+                .cloned()
+        };
+        assert_eq!(seed(Some(42)), Some(serde_json::json!(42)));
+        assert_eq!(seed(Some(-7)), Some(serde_json::json!(-7)));
+        assert_eq!(seed(None), None);
+        let long = seed(Some(9_007_199_254_740_993)).unwrap();
+        assert!(i32::try_from(long.as_i64().unwrap()).is_ok());
+        assert_eq!(Some(long), seed(Some(9_007_199_254_740_993)));
     }
 
     #[test]
